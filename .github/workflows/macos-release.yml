@@ -22,7 +22,8 @@ env:
 jobs:
   build-macos-x86_64:
     name: Build UxPlay (macOS x86_64)
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
+    timeout-minutes: 20
 
     steps:
       - name: Checkout
@@ -136,7 +137,7 @@ jobs:
           readme_md = textwrap.dedent(f"""\
           # UxPlay macOS x86_64 Prebuilt Package
 
-          Built from `{repo}` on `macos-15-intel` with:
+          Built from `{repo}` on `macos-26-intel` with:
           - `libplist-2.0.a` and OpenSSL `libcrypto.a` **statically linked**
           - Official `GStreamer.framework` **{gst_ver}** (no Homebrew needed!)
           - `-DNO_MARCH_NATIVE=ON` (works on Intel Macs / Hackintosh x86_64)
@@ -203,5 +204,5 @@ jobs:
               UxPlay-macOS-x86_64.zip \
               SHA256SUMS.txt \
               --title "UxPlay macOS x86_64 (${TAG})" \
-              --notes "Prebuilt macOS x86_64 (Intel / Hackintosh) release built via GitHub Actions (\`macos-15-intel\`). Statically links \`libplist\` and \`openssl@3\`, uses official \`GStreamer.framework\` ${{ env.GST_VERSION }} (no Homebrew required). See \`README-macOS.md\` inside the archive for 1-minute setup."
+              --notes "Prebuilt macOS x86_64 (Intel / Hackintosh) release built via GitHub Actions (\`macos-26-intel\`). Statically links \`libplist\` and \`openssl@3\`, uses official \`GStreamer.framework\` ${{ env.GST_VERSION }} (no Homebrew required). See \`README-macOS.md\` inside the archive for 1-minute setup."
           fi
