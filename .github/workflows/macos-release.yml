@@ -92,23 +92,23 @@ jobs:
           import os, sys, textwrap
           pkg_dir, gst_ver, repo = sys.argv[1], sys.argv[2], sys.argv[3]
 
-          install_sh = textwrap.dedent(f"""\
+          install_sh = textwrap.dedent("""\
           #!/usr/bin/env bash
           set -euo pipefail
-          GST_VER="{gst_ver}"
-          URL="https://gstreamer.freedesktop.org/data/pkg/osx/${{GST_VER}}/gstreamer-1.0-${{GST_VER}}-universal.pkg"
-          TMP_PKG="/tmp/gstreamer-1.0-${{GST_VER}}-universal.pkg"
+          GST_VER="__GST_VER__"
+          URL="https://gstreamer.freedesktop.org/data/pkg/osx/${GST_VER}/gstreamer-1.0-${GST_VER}-universal.pkg"
+          TMP_PKG="/tmp/gstreamer-1.0-${GST_VER}-universal.pkg"
           if [[ -d /Library/Frameworks/GStreamer.framework ]]; then
             echo "GStreamer.framework is already installed at /Library/Frameworks/GStreamer.framework"
             exit 0
           fi
-          echo "Downloading official GStreamer ${{GST_VER}} macOS runtime (~150 MB)..."
-          curl -fSL -o "${{TMP_PKG}}" "${{URL}}"
+          echo "Downloading official GStreamer ${GST_VER} macOS runtime (~150 MB)..."
+          curl -fSL -o "${TMP_PKG}" "${URL}"
           echo "Installing to /Library/Frameworks/GStreamer.framework (sudo password required)..."
-          sudo installer -pkg "${{TMP_PKG}}" -target /
-          rm -f "${{TMP_PKG}}"
+          sudo installer -pkg "${TMP_PKG}" -target /
+          rm -f "${TMP_PKG}"
           echo "Done! You can now run ./UxPlay.command"
-          """)
+          """).replace("__GST_VER__", gst_ver)
           install_path = os.path.join(pkg_dir, "install-gstreamer-runtime.sh")
           with open(install_path, "w") as f:
               f.write(install_sh)
