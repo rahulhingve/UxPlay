@@ -16,7 +16,10 @@ permissions:
 
 env:
   HOMEBREW_NO_ANALYTICS: 1
+  HOMEBREW_NO_AUTO_UPDATE: 1
   HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_INSTALL_UPGRADE: 1
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
   GST_VERSION: "1.28.10"
 
 jobs:
@@ -32,14 +35,18 @@ jobs:
       - name: Remove untrusted Homebrew AWS tap
         run: brew untap aws/tap || true
 
-      - name: Install build-only dependencies (static libplist + openssl@3)
+      - name: Install build-only libplist (use preinstalled cmake + openssl@3)
         run: |
-          brew install cmake libplist openssl@3
+          echo "=== Preinstalled tools ==="
+          cmake --version
+          ls -la "$(brew --prefix openssl@3)/lib/"libcrypto*.a
+          echo "=== Installing libplist only ==="
+          brew install libplist
           echo "=== Static library check ==="
           ls -la "$(brew --prefix libplist)/lib/"libplist*.a
           ls -la "$(brew --prefix openssl@3)/lib/"libcrypto*.a
 
-      - name: Install official GStreamer universal framework (${{ env.GST_VERSION }})
+      - name: Install official GStreamer universal framework
         run: |
           GST_VER="${{ env.GST_VERSION }}"
           BASE_URL="https://gstreamer.freedesktop.org/data/pkg/osx/${GST_VER}"
