@@ -1,0 +1,207 @@
+name: macOS x86_64 Release Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag name"
+        required: false
+        default: "v1.74-macos"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  HOMEBREW_NO_ANALYTICS: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  GST_VERSION: "1.28.10"
+
+jobs:
+  build-macos-x86_64:
+    name: Build UxPlay (macOS x86_64)
+    runs-on: macos-15-intel
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Remove untrusted Homebrew AWS tap
+        run: brew untap aws/tap || true
+
+      - name: Install build-only dependencies (static libplist + openssl@3)
+        run: |
+          brew install cmake libplist openssl@3
+          echo "=== Static library check ==="
+          ls -la "$(brew --prefix libplist)/lib/"libplist*.a
+          ls -la "$(brew --prefix openssl@3)/lib/"libcrypto*.a
+
+      - name: Install official GStreamer universal framework (${{ env.GST_VERSION }})
+        run: |
+          GST_VER="${{ env.GST_VERSION }}"
+          BASE_URL="https://gstreamer.freedesktop.org/data/pkg/osx/${GST_VER}"
+          curl -fSL --retry 3 -o /tmp/gst-runtime.pkg "${BASE_URL}/gstreamer-1.0-${GST_VER}-universal.pkg"
+          curl -fSL --retry 3 -o /tmp/gst-devel.pkg "${BASE_URL}/gstreamer-1.0-devel-${GST_VER}-universal.pkg"
+          sudo installer -pkg /tmp/gst-runtime.pkg -target /
+          sudo installer -pkg /tmp/gst-devel.pkg -target /
+          rm -f /tmp/gst-runtime.pkg /tmp/gst-devel.pkg
+          ls -la /Library/Frameworks/GStreamer.framework
+          /Library/Frameworks/GStreamer.framework/Commands/pkg-config --modversion gstreamer-1.0
+
+      - name: Configure CMake
+        run: |
+          export OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+          export CMAKE_PREFIX_PATH="$(brew --prefix libplist):$(brew --prefix openssl@3)"
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DNO_MARCH_NATIVE=ON \
+            -DNO_X11_DEPS=ON
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Verify and ad-hoc sign binary
+        run: |
+          test -x build/uxplay
+          file build/uxplay
+          codesign --force --sign - build/uxplay
+          codesign --verify --verbose build/uxplay
+          echo "=== Linked libraries (otool -L) ==="
+          otool -L build/uxplay
+          if otool -L build/uxplay | grep -E '/usr/local/|/opt/homebrew/'; then
+            echo "ERROR: Binary links against Homebrew dylibs instead of static libs / GStreamer.framework!"
+            exit 1
+          fi
+          echo "=== Smoke test ==="
+          ./build/uxplay -v
+          ./build/uxplay -h | head -n 20
+
+      - name: Package release archive
+        run: |
+          PKG_DIR="UxPlay-macOS-x86_64"
+          GST_VER="${{ env.GST_VERSION }}"
+          REPO="${{ github.repository }}"
+          mkdir -p "${PKG_DIR}"
+          cp build/uxplay "${PKG_DIR}/uxplay"
+          cp LICENSE uxplay.1 "${PKG_DIR}/"
+          chmod +x "${PKG_DIR}/uxplay"
+
+          python3 - "${PKG_DIR}" "${GST_VER}" "${REPO}" <<'PYEOF'
+          import os, sys, textwrap
+          pkg_dir, gst_ver, repo = sys.argv[1], sys.argv[2], sys.argv[3]
+
+          install_sh = textwrap.dedent(f"""\
+          #!/usr/bin/env bash
+          set -euo pipefail
+          GST_VER="{gst_ver}"
+          URL="https://gstreamer.freedesktop.org/data/pkg/osx/${{GST_VER}}/gstreamer-1.0-${{GST_VER}}-universal.pkg"
+          TMP_PKG="/tmp/gstreamer-1.0-${{GST_VER}}-universal.pkg"
+          if [[ -d /Library/Frameworks/GStreamer.framework ]]; then
+            echo "GStreamer.framework is already installed at /Library/Frameworks/GStreamer.framework"
+            exit 0
+          fi
+          echo "Downloading official GStreamer ${{GST_VER}} macOS runtime (~150 MB)..."
+          curl -fSL -o "${{TMP_PKG}}" "${{URL}}"
+          echo "Installing to /Library/Frameworks/GStreamer.framework (sudo password required)..."
+          sudo installer -pkg "${{TMP_PKG}}" -target /
+          rm -f "${{TMP_PKG}}"
+          echo "Done! You can now run ./UxPlay.command"
+          """)
+          install_path = os.path.join(pkg_dir, "install-gstreamer-runtime.sh")
+          with open(install_path, "w") as f:
+              f.write(install_sh)
+          os.chmod(install_path, 0o755)
+
+          launch_cmd = textwrap.dedent("""\
+          #!/usr/bin/env bash
+          set -euo pipefail
+          DIR="$(cd "$(dirname "$0")" && pwd)"
+          if [[ ! -d /Library/Frameworks/GStreamer.framework ]]; then
+            echo "Official GStreamer runtime is not installed yet."
+            echo "Running install-gstreamer-runtime.sh..."
+            bash "${DIR}/install-gstreamer-runtime.sh"
+          fi
+          echo "Starting UxPlay (AirPlay Receiver)..."
+          echo "Tip: On your iPhone/iPad (same Wi-Fi), open Control Center -> Screen Mirroring -> UxPlay"
+          echo "Press Ctrl+C to stop."
+          exec "${DIR}/uxplay" -vsync no -vs "osxvideosink force-aspect-ratio=true" "$@"
+          """)
+          cmd_path = os.path.join(pkg_dir, "UxPlay.command")
+          with open(cmd_path, "w") as f:
+              f.write(launch_cmd)
+          os.chmod(cmd_path, 0o755)
+
+          readme_md = textwrap.dedent(f"""\
+          # UxPlay macOS x86_64 Prebuilt Package
+
+          Built from `{repo}` on `macos-15-intel` with:
+          - `libplist-2.0.a` and OpenSSL `libcrypto.a` **statically linked**
+          - Official `GStreamer.framework` **{gst_ver}** (no Homebrew needed!)
+          - `-DNO_MARCH_NATIVE=ON` (works on Intel Macs / Hackintosh x86_64)
+          - Ad-hoc code signed
+
+          ## Quick Start
+          1. If macOS quarantines the download, run once in Terminal:
+             ```bash
+             xattr -dr com.apple.quarantine .
+             ```
+          2. Install the official GStreamer runtime once (~150 MB):
+             ```bash
+             ./install-gstreamer-runtime.sh
+             ```
+             *(Or download `gstreamer-1.0-{gst_ver}-universal.pkg` directly from https://gstreamer.freedesktop.org/data/pkg/osx/{gst_ver}/)*
+          3. Start UxPlay:
+             - Double-click **`UxPlay.command`**, or run:
+               ```bash
+               ./uxplay -vsync no -vs "osxvideosink force-aspect-ratio=true"
+               ```
+          4. On your iPhone/iPad (same Wi-Fi network), open **Control Center → Screen Mirroring** and select **UxPlay**.
+
+          ## Notes
+          - `-vsync no` is recommended on macOS to prevent dropped video frames.
+          - `-vs "osxvideosink force-aspect-ratio=true"` avoids OpenGL window resizing glitches and keeps aspect ratio.
+          - To install CLI globally: `sudo cp uxplay /usr/local/bin/uxplay`
+          """)
+          with open(os.path.join(pkg_dir, "README-macOS.md"), "w") as f:
+              f.write(readme_md)
+          PYEOF
+
+          tar -czf "${PKG_DIR}.tar.gz" "${PKG_DIR}"
+          zip -r "${PKG_DIR}.zip" "${PKG_DIR}"
+          shasum -a 256 "${PKG_DIR}.tar.gz" "${PKG_DIR}.zip" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: UxPlay-macOS-x86_64
+          path: |
+            UxPlay-macOS-x86_64.tar.gz
+            UxPlay-macOS-x86_64.zip
+            SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.tag_name || github.ref_name }}"
+          if [[ "${TAG}" == "master" || "${TAG}" == "main" || -z "${TAG}" ]]; then
+            TAG="v1.74-macos"
+          fi
+          echo "Publishing release tag: ${TAG}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              UxPlay-macOS-x86_64.tar.gz \
+              UxPlay-macOS-x86_64.zip \
+              SHA256SUMS.txt \
+              --clobber
+          else
+            gh release create "${TAG}" \
+              UxPlay-macOS-x86_64.tar.gz \
+              UxPlay-macOS-x86_64.zip \
+              SHA256SUMS.txt \
+              --title "UxPlay macOS x86_64 (${TAG})" \
+              --notes "Prebuilt macOS x86_64 (Intel / Hackintosh) release built via GitHub Actions (\`macos-15-intel\`). Statically links \`libplist\` and \`openssl@3\`, uses official \`GStreamer.framework\` ${{ env.GST_VERSION }} (no Homebrew required). See \`README-macOS.md\` inside the archive for 1-minute setup."
+          fi
